@@ -1,0 +1,224 @@
+{
+  "name": "ED Soluções - Automação de Faturamento & Notificações WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "1e9d1bf7-8fbe-4467-8d7d-bf2e892c556b",
+      "name": "Cron Diário (08:00)",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "http://backend:3001/api/invoices",
+        "options": {}
+      },
+      "id": "2e9d2bf7-8fbe-4467-8d7d-bf2e892c556c",
+      "name": "Consultar Faturas Pendentes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.status }}",
+              "value2": "Vencida"
+            }
+          ]
+        }
+      },
+      "id": "3e9d3bf7-8fbe-4467-8d7d-bf2e892c556d",
+      "name": "Filtrar Vencidas",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://evolution_api:8080/message/sendText/ed_solucoes_instance",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "ed_evolution_secret_token"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.clienteId }}"
+            },
+            {
+              "name": "text",
+              "value": "Olá, {{ $json.clienteNome }}! Identificamos que a sua fatura no valor de R$ {{ $json.valor }} com vencimento em {{ $json.vencimento }} está pendente. Para evitar o bloqueio da sua internet, por favor efetue o pagamento utilizando o Pix Copia e Cola: {{ $json.linkPix }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4e9d4bf7-8fbe-4467-8d7d-bf2e892c556e",
+      "name": "Disparar WhatsApp Cobrança",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        750,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "path": "webhook-pagamento-pix",
+        "options": {}
+      },
+      "id": "5e9d5bf7-8fbe-4467-8d7d-bf2e892c556f",
+      "name": "Webhook Recebimento Pix",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        100,
+        500
+      ],
+      "webhookId": "ed-solucoes-pix-webhook"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://backend:3001/api/invoices/{{ $json.body.pix_id }}/pay",
+        "options": {}
+      },
+      "id": "6e9d6bf7-8fbe-4467-8d7d-bf2e892c5570",
+      "name": "Confirmar Baixa & Reativar Cliente",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        350,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://evolution_api:8080/message/sendText/ed_solucoes_instance",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "ed_evolution_secret_token"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "number",
+              "value": "={{ $json.client.id }}"
+            },
+            {
+              "name": "text",
+              "value": "Obrigado! Seu pagamento da fatura {{ $json.invoice.id }} foi compensado. Sua conexão PPPoE foi normalizada automaticamente. Tenha um excelente dia!"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7e9d7bf7-8fbe-4467-8d7d-bf2e892c5571",
+      "name": "Disparar WhatsApp Sucesso",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        600,
+        500
+      ]
+    }
+  ],
+  "connections": {
+    "Cron Diário (08:00)": {
+      "main": [
+        [
+          {
+            "node": "Consultar Faturas Pendentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Faturas Pendentes": {
+      "main": [
+        [
+          {
+            "node": "Filtrar Vencidas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filtrar Vencidas": {
+      "main": [
+        [
+          {
+            "node": "Disparar WhatsApp Cobrança",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Recebimento Pix": {
+      "main": [
+        [
+          {
+            "node": "Confirmar Baixa & Reativar Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirmar Baixa & Reativar Cliente": {
+      "main": [
+        [
+          {
+            "node": "Disparar WhatsApp Sucesso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "timezone": "America/Sao_Paulo"
+  }
+}

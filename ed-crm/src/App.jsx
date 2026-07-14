@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -40,9 +40,14 @@ import {
   mockCTOs
 } from './mockData';
 
+const API_BASE_URL = 'http://localhost:3001/api';
+
 function App() {
   // Navigation state
   const [activeTab, setActiveTab] = useState('dashboard'); // dashboard, clientes, financeiro, chamados, rede
+
+  // Connection Indicator
+  const [apiOnline, setApiOnline] = useState(false);
 
   // Core Data state
   const [clients, setClients] = useState(initialClients);
@@ -82,22 +87,123 @@ function App() {
     descricao: '',
   });
 
+  // Query API on Mount to fetch live data if available
+  useEffect(() => {
+    const fetchAllData = async () => {
+      try {
+        const statusRes = await fetch(`${API_BASE_URL}/status`);
+        if (statusRes.ok) {
+          setApiOnline(true);
+
+          // Fetch clients
+          const clientsRes = await fetch(`${API_BASE_URL}/clients`);
+          if (clientsRes.ok) {
+            const data = await clientsRes.json();
+            setClients(data);
+          }
+
+          // Fetch invoices
+          const invoicesRes = await fetch(`${API_BASE_URL}/invoices`);
+          if (invoicesRes.ok) {
+            const data = await invoicesRes.json();
+            setInvoices(data);
+          }
+
+          // Fetch tickets
+          const ticketsRes = await fetch(`${API_BASE_URL}/tickets`);
+          if (ticketsRes.ok) {
+            const data = await ticketsRes.json();
+            setTickets(data);
+          }
+
+          // Fetch logs
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          if (logsRes.ok) {
+            const data = await logsRes.json();
+            setLogs(data);
+          }
+        }
+      } catch (err) {
+        console.log("Backend offline, running in offline fallback mode with local state simulation.");
+        setApiOnline(false);
+      }
+    };
+    fetchAllData();
+  }, []);
+
+  // Poll for logs every 6 seconds if API is online
+  useEffect(() => {
+    if (!apiOnline) return;
+    const interval = setInterval(async () => {
+      try {
+        const logsRes = await fetch(`${API_BASE_URL}/logs`);
+        if (logsRes.ok) {
+          const data = await logsRes.json();
+          setLogs(data);
+        }
+      } catch (err) {
+        console.error("Error polling logs:", err);
+      }
+    }, 6000);
+    return () => clearInterval(interval);
+  }, [apiOnline]);
+
   // Handlers for client registration
-  const handleAddClient = (e) => {
+  const handleAddClient = async (e) => {
     e.preventDefault();
     const selectedPlanObj = mockPlans.find(p => p.nome === newClient.plano) || mockPlans[0];
-    const createdClient = {
+
+    const clientPayload = {
       ...newClient,
-      id: clients.length + 1,
       valor_plano: selectedPlanObj.valor,
-      status: 'Ativo',
       pppoe_user: newClient.nome.toLowerCase().replace(/\s+/g, '_'),
       pppoe_pass: 'ed' + Math.floor(100000 + Math.random() * 900000),
-      ip_address: `172.16.10.${Math.floor(10 + Math.random() * 240)}`,
+      ip_address: `172.16.10.${Math.floor(10 + Math.random() * 240)}`
+    };
+
+    if (apiOnline) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/clients`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(clientPayload)
+        });
+        if (res.ok) {
+          // Re-fetch all updated states from PostgreSQL
+          const clientsRes = await fetch(`${API_BASE_URL}/clients`);
+          const cliData = await clientsRes.json();
+          setClients(cliData);
+
+          const invoicesRes = await fetch(`${API_BASE_URL}/invoices`);
+          const invData = await invoicesRes.json();
+          setInvoices(invData);
+
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          const logData = await logsRes.json();
+          setLogs(logData);
+
+          setShowAddClient(false);
+          setWebhookMessage({
+            type: 'success',
+            text: `Cliente ${clientPayload.nome} cadastrado com sucesso via API no banco PostgreSQL.`
+          });
+          setTimeout(() => setWebhookMessage(null), 5000);
+          return;
+        }
+      } catch (err) {
+        console.error("API error, using offline fallback.", err);
+      }
+    }
+
+    // Local Fallback:
+    const createdClient = {
+      ...clientPayload,
+      id: clients.length + 1,
+      status: 'Ativo',
       onu_signal: '-20.1 dBm',
       onu_status: 'Online',
       historico: [
-        { data: new Date().toISOString().split('T')[0], tipo: "Instalação", desc: "Cadastro efetuado e serviços ativos no Radius", valor: selectedPlanObj.valor, status: "Pago" }
+        { data: new Date().toISOString().split('T')[0], tipo: "Instalação", desc: "Cadastro efetuado e serviços ativos no Radius (Offline)", valor: selectedPlanObj.valor, status: "Pago" }
       ]
     };
 
@@ -117,52 +223,115 @@ function App() {
     };
     setInvoices([newInvoice, ...invoices]);
 
-    // Add networking log
     const newLog = {
       time: new Date().toLocaleTimeString('pt-BR'),
       modulo: "Radius Server",
-      msg: `Novo cliente provisionado: '${createdClient.pppoe_user}' com IP ${createdClient.ip_address}`,
+      msg: `Novo cliente provisionado: '${createdClient.pppoe_user}' com IP ${createdClient.ip_address} (Local Fallback)`,
       tipo: "success"
     };
     setLogs([newLog, ...logs]);
   };
 
   // Handlers for ticket registration
-  const handleAddTicket = (e) => {
+  const handleAddTicket = async (e) => {
     e.preventDefault();
     const clientObj = clients.find(c => c.id === parseInt(newTicket.clienteId));
     if (!clientObj) return;
 
-    const createdTicket = {
-      id: `OS-${Math.floor(500 + Math.random() * 500)}`,
+    const ticketPayload = {
       clienteId: clientObj.id,
       clienteNome: clientObj.nome,
       tipo: newTicket.tipo,
       tecnico: newTicket.tecnico,
-      status: 'Aberta',
-      data_abertura: new Date().toISOString().split('T')[0],
       prioridade: newTicket.prioridade,
       descricao: newTicket.descricao,
       endereco: clientObj.endereco,
-      cto_caixa: clientObj.cto_associada,
+      cto_caixa: clientObj.cto_associada
+    };
+
+    if (apiOnline) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/tickets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(ticketPayload)
+        });
+        if (res.ok) {
+          const ticketsRes = await fetch(`${API_BASE_URL}/tickets`);
+          const data = await ticketsRes.json();
+          setTickets(data);
+
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          const logData = await logsRes.json();
+          setLogs(logData);
+
+          setShowAddTicket(false);
+          setWebhookMessage({
+            type: 'success',
+            text: `Nova O.S. aberta via API para ${clientObj.nome}.`
+          });
+          setTimeout(() => setWebhookMessage(null), 5000);
+          return;
+        }
+      } catch (err) {
+        console.error("API error, using offline fallback.", err);
+      }
+    }
+
+    // Fallback:
+    const createdTicket = {
+      ...ticketPayload,
+      id: `OS-${Math.floor(500 + Math.random() * 500)}`,
+      status: 'Aberta',
+      data_abertura: new Date().toISOString().split('T')[0],
       fotos: []
     };
 
     setTickets([createdTicket, ...tickets]);
     setShowAddTicket(false);
 
-    // Add log
     const newLog = {
       time: new Date().toLocaleTimeString('pt-BR'),
       modulo: "CRM Suporte",
-      msg: `Nova O.S. ${createdTicket.id} aberta para o cliente ${clientObj.nome}`,
+      msg: `Nova O.S. ${createdTicket.id} aberta para o cliente ${clientObj.nome} (Local Fallback)`,
       tipo: "info"
     };
     setLogs([newLog, ...logs]);
   };
 
-  // Simulates dynamic Pix webhook callback
-  const simulatePaymentWebhook = (invoiceId) => {
+  // Simulates dynamic Pix webhook callback or clearing via backend
+  const simulatePaymentWebhook = async (invoiceId) => {
+    if (apiOnline) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/invoices/${invoiceId}/pay`, {
+          method: 'POST'
+        });
+        if (res.ok) {
+          const clientsRes = await fetch(`${API_BASE_URL}/clients`);
+          const cliData = await clientsRes.json();
+          setClients(cliData);
+
+          const invoicesRes = await fetch(`${API_BASE_URL}/invoices`);
+          const invData = await invoicesRes.json();
+          setInvoices(invData);
+
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          const logData = await logsRes.json();
+          setLogs(logData);
+
+          setWebhookMessage({
+            type: 'success',
+            text: `Webhook recebido! Fatura ${invoiceId} liquidada no PostgreSQL e PPPoE ativo via Mikrotik Core (API Online).`
+          });
+          setTimeout(() => setWebhookMessage(null), 6000);
+          return;
+        }
+      } catch (err) {
+        console.error("API error, using offline fallback.", err);
+      }
+    }
+
+    // Local Fallback:
     const updatedInvoices = invoices.map(inv => {
       if (inv.id === invoiceId) {
         return { ...inv, status: 'Paga' };
@@ -173,7 +342,6 @@ function App() {
     const targetInvoice = invoices.find(inv => inv.id === invoiceId);
     if (!targetInvoice) return;
 
-    // Also active or update the target client
     const updatedClients = clients.map(cli => {
       if (cli.id === targetInvoice.clienteId) {
         return {
@@ -215,7 +383,37 @@ function App() {
   };
 
   // Desbloqueio em Confiança (Trust Unlock 48h)
-  const executeTrustUnlock = (clientId) => {
+  const executeTrustUnlock = async (clientId) => {
+    if (apiOnline) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/clients/${clientId}/toggle-status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'trust' })
+        });
+        if (res.ok) {
+          const clientsRes = await fetch(`${API_BASE_URL}/clients`);
+          const cliData = await clientsRes.json();
+          setClients(cliData);
+
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          const logData = await logsRes.json();
+          setLogs(logData);
+
+          const target = cliData.find(c => c.id === clientId);
+          setWebhookMessage({
+            type: 'info',
+            text: `Desbloqueio em confiança realizado via API para ${target?.nome || 'Cliente'}!`
+          });
+          setTimeout(() => setWebhookMessage(null), 5000);
+          return;
+        }
+      } catch (err) {
+        console.error("API error, using offline fallback.", err);
+      }
+    }
+
+    // Local Fallback:
     setClients(clients.map(cli => {
       if (cli.id === clientId) {
         return { ...cli, status: 'Ativo', onu_status: 'Online', onu_signal: '-20.5 dBm (Desbloqueio Confiança 48h)' };
@@ -236,6 +434,131 @@ function App() {
     setWebhookMessage({
       type: 'info',
       text: `Desbloqueio em confiança realizado! Cliente ${target.nome} liberado provisoriamente por 48 horas.`
+    });
+    setTimeout(() => setWebhookMessage(null), 5000);
+  };
+
+  // Block / Unblock Client (Toggle)
+  const handleToggleClientStatus = async (cli) => {
+    const nextAction = cli.status === 'Ativo' ? 'block' : 'unblock';
+    if (apiOnline) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/clients/${cli.id}/toggle-status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: nextAction })
+        });
+        if (res.ok) {
+          const clientsRes = await fetch(`${API_BASE_URL}/clients`);
+          const cliData = await clientsRes.json();
+          setClients(cliData);
+
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          const logData = await logsRes.json();
+          setLogs(logData);
+          return;
+        }
+      } catch (err) {
+        console.error("API error, using offline fallback.", err);
+      }
+    }
+
+    // Local Fallback:
+    setClients(clients.map(c => {
+      if (c.id === cli.id) {
+        const isCurrentlyActive = c.status === 'Ativo';
+        return {
+          ...c,
+          status: isCurrentlyActive ? 'Bloqueado' : 'Ativo',
+          onu_status: isCurrentlyActive ? 'Offline' : 'Online',
+          onu_signal: isCurrentlyActive ? 'Sem Sinal' : '-19.5 dBm'
+        };
+      }
+      return c;
+    }));
+
+    const nextStatus = cli.status === 'Ativo' ? 'Bloqueado' : 'Ativo';
+    const newLog = {
+      time: new Date().toLocaleTimeString('pt-BR'),
+      modulo: "Mikrotik RouterOS",
+      msg: `Cliente PPPoE '${cli.pppoe_user}' alterado para status ${nextStatus} (Local Fallback)`,
+      tipo: cli.status === 'Ativo' ? "error" : "success"
+    };
+    setLogs([newLog, ...logs]);
+  };
+
+  // Resolve Ticket / Conclude O.S.
+  const handleResolveTicket = async (osId, clientToActivateId) => {
+    if (apiOnline) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/tickets/${osId}/resolve`, {
+          method: 'POST'
+        });
+        if (res.ok) {
+          if (clientToActivateId) {
+            await fetch(`${API_BASE_URL}/clients/${clientToActivateId}/toggle-status`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'unblock' })
+            });
+          }
+
+          const clientsRes = await fetch(`${API_BASE_URL}/clients`);
+          const cliData = await clientsRes.json();
+          setClients(cliData);
+
+          const ticketsRes = await fetch(`${API_BASE_URL}/tickets`);
+          const ticketData = await ticketsRes.json();
+          setTickets(ticketData);
+
+          const logsRes = await fetch(`${API_BASE_URL}/logs`);
+          const logData = await logsRes.json();
+          setLogs(logData);
+
+          setWebhookMessage({
+            type: 'success',
+            text: `Ordem de Serviço ${osId} concluída com sucesso via API no backend!`
+          });
+          setTimeout(() => setWebhookMessage(null), 5000);
+          return;
+        }
+      } catch (err) {
+        console.error("API error, using offline fallback.", err);
+      }
+    }
+
+    // Fallback:
+    setTickets(tickets.map(t => {
+      if (t.id === osId) {
+        return {
+          ...t,
+          status: 'Concluída',
+          data_conclusao: new Date().toISOString().split('T')[0],
+          fotos: ["https://images.unsplash.com/photo-1544197150-b99a580bb7a8?w=500&auto=format&fit=crop&q=60"]
+        };
+      }
+      return t;
+    }));
+
+    if (clientToActivateId) {
+      setClients(clients.map(c => {
+        if (c.id === clientToActivateId) {
+          return { ...c, status: 'Ativo', onu_status: 'Online', onu_signal: '-19.2 dBm' };
+        }
+        return c;
+      }));
+    }
+
+    const newLog = {
+      time: new Date().toLocaleTimeString('pt-BR'),
+      modulo: "Técnico App",
+      msg: `O.S. ${osId} concluída pelo técnico. Sinal da ONU sincronizado em -19.2 dBm.`,
+      tipo: "success"
+    };
+    setLogs([newLog, ...logs]);
+    setWebhookMessage({
+      type: 'success',
+      text: `Ordem de Serviço ${osId} concluída! Sinal da ONU sincronizado em -19.2 dBm e conexão ativa.`
     });
     setTimeout(() => setWebhookMessage(null), 5000);
   };
@@ -861,9 +1184,7 @@ function App() {
                       )}
 
                       <button
-                        onClick={() => {
-                          setClients(clients.map(c => c.id === cli.id ? { ...c, status: c.status === 'Ativo' ? 'Bloqueado' : 'Ativo' } : c));
-                        }}
+                        onClick={() => handleToggleClientStatus(cli)}
                         className={`p-1.5 rounded transition ${cli.status === 'Ativo' ? 'bg-rose-500/10 hover:bg-rose-500 text-rose-500 hover:text-white' : 'bg-emerald-500/10 hover:bg-emerald-500 text-emerald-500 hover:text-white'}`}
                         title={cli.status === 'Ativo' ? "Bloquear PPPoE" : "Ativar Conexão"}
                       >
@@ -1268,40 +1589,7 @@ function App() {
                   {os.status !== 'Concluída' && (
                     <div className="flex justify-end gap-2 pt-2">
                       <button
-                        onClick={() => {
-                          setTickets(tickets.map(t => {
-                            if (t.id === os.id) {
-                              return {
-                                ...t,
-                                status: 'Concluída',
-                                data_conclusao: new Date().toISOString().split('T')[0],
-                                fotos: ["https://images.unsplash.com/photo-1544197150-b99a580bb7a8?w=500&auto=format&fit=crop&q=60"]
-                              };
-                            }
-                            return t;
-                          }));
-
-                          // Also ensure target client is set online with good dbm
-                          setClients(clients.map(c => {
-                            if (c.id === os.clienteId) {
-                              return { ...c, status: 'Ativo', onu_status: 'Online', onu_signal: '-19.2 dBm' };
-                            }
-                            return c;
-                          }));
-
-                          const newLog = {
-                            time: new Date().toLocaleTimeString('pt-BR'),
-                            modulo: "Técnico App",
-                            msg: `O.S. ${os.id} concluída com sucesso pelo técnico. Foto da instalação e sinal (-19.2 dBm) enviados.`,
-                            tipo: "success"
-                          };
-                          setLogs([newLog, ...logs]);
-                          setWebhookMessage({
-                            type: 'success',
-                            text: `Ordem de Serviço ${os.id} concluída! Sinal da ONU sincronizado em -19.2 dBm e conexão ativa.`
-                          });
-                          setTimeout(() => setWebhookMessage(null), 5000);
-                        }}
+                        onClick={() => handleResolveTicket(os.id, os.clienteId)}
                         className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold flex items-center gap-1 cursor-pointer"
                       >
                         <CheckCircle size={12} />
@@ -1365,16 +1653,7 @@ function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setTickets(tickets.map(t => t.id === os.id ? { ...t, status: 'Concluída', data_conclusao: new Date().toISOString().split('T')[0] } : t));
-                              const newLog = {
-                                time: new Date().toLocaleTimeString('pt-BR'),
-                                modulo: "Técnico App",
-                                msg: `O.S. ${os.id} marcada como Concluída pelo técnico via App Mobile.`,
-                                tipo: "success"
-                              };
-                              setLogs([newLog, ...logs]);
-                            }}
+                            onClick={() => handleResolveTicket(os.id, os.clienteId)}
                             className="bg-emerald-600 hover:bg-emerald-500 text-white px-2 py-1 rounded text-[10px] flex items-center gap-1 font-bold"
                           >
                             Concluir
